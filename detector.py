@@ -71,18 +71,6 @@ class SpeechDetector:
         from panns_inference.config import labels
         from panns_inference.models import Cnn14_DecisionLevelMax
 
-        logger.info('Загрузка Silero VAD...')
-        model, utils = torch.hub.load(
-            repo_or_dir='snakers4/silero-vad',
-            model='silero_vad',
-            force_reload=False,
-            onnx=False,
-            trust_repo=True
-        )
-        (get_speech_timestamps, _, _, _, _) = utils
-        self._vad = model
-        self._get_speech_timestamps = get_speech_timestamps
-
         checkpoint_path = config.PANNS_CHECKPOINT_PATH
         if not os.path.isfile(checkpoint_path):
             raise RuntimeError(
@@ -137,34 +125,15 @@ class SpeechDetector:
         )
 
     def _detect_chunk(self, chunk: np.ndarray) -> List[Segment]:
-        wav = torch.from_numpy(chunk)
-        with torch.no_grad():
-            vad_segments = self._get_speech_timestamps(
-                wav,
-                self._vad,
-                sampling_rate=SAMPLE_RATE,
-                threshold=config.VAD_THRESHOLD,
-                min_speech_duration_ms=config.VAD_MIN_SPEECH_MS,
-                min_silence_duration_ms=config.VAD_MIN_SILENCE_MS,
-                speech_pad_ms=config.VAD_SPEECH_PAD_MS,
-            )
+        mask = self._speech_mask(chunk)
+        if mask.size == 0:
+            return []
 
-        result: List[Segment] = []
-        for vs in vad_segments:
-            a, b = int(vs['start']), int(vs['end'])
-            if b <= a:
-                continue
-
-            mask = self._speech_mask(chunk[a:b])
-            if mask.size == 0:
-                continue
-
-            seg_start = a / SAMPLE_RATE
-            frame_dur = (b - a) / SAMPLE_RATE / mask.size
-            for fs, fe in _true_runs(mask):
-                result.append(Segment(seg_start + fs * frame_dur, seg_start + fe * frame_dur))
-
-        return result
+        frame_dur = len(chunk) / SAMPLE_RATE / mask.size
+        return [
+            Segment(fs * frame_dur, fe * frame_dur)
+            for fs, fe in _true_runs(mask)
+        ]
 
     def _speech_mask(self, wav16: np.ndarray) -> np.ndarray:
         n = len(wav16)
