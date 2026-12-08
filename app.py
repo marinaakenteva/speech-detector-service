@@ -68,13 +68,25 @@ def detect(req: DetectRequest, authorization: Optional[str] = Header(default=Non
     if _detector is None:
         return _error(503, 'loading', 'Service is starting, please try again later', {'Retry-After': '30'})
 
+    waited = 0.0
     if not _busy.acquire(blocking=False):
-        return _error(503, 'busy', 'Service is busy, please try again later', {'Retry-After': '30'})
+        timeout = config.QUEUE_TIMEOUT_SECONDS
+        if timeout <= 0:
+            return _error(503, 'busy', 'Service is busy, please try again later', {'Retry-After': '30'})
+        logger.info('Сервис занят, запрос ждёт в очереди (до %.0f с): ...%s', timeout, req.url[-40:])
+        wait_started = time.monotonic()
+        if not _busy.acquire(timeout=timeout):
+            logger.warning('Таймаут ожидания в очереди (%.0f с): ...%s', timeout, req.url[-40:])
+            return _error(503, 'busy', 'Service is busy, please try again later', {'Retry-After': '30'})
+        waited = round(time.monotonic() - wait_started, 2)
 
     temp_path = None
     started = time.monotonic()
     try:
-        logger.info('Запрос на детекцию: ...%s', req.url[-40:])
+        if waited > 0:
+            logger.info('Запрос на детекцию (ждал в очереди %.1f с): ...%s', waited, req.url[-40:])
+        else:
+            logger.info('Запрос на детекцию: ...%s', req.url[-40:])
         temp_path = download_to_temp(req.url)
         ensure_duration_within_limit(temp_path)
         result = _detector.detect(temp_path)
